@@ -332,6 +332,11 @@
     </div>
 
     <div class="carousel-section">
+      <p class="section-label">Which artist?</p>
+      <div id="generator-carousel" class="carousel-strip"></div>
+    </div>
+
+    <div class="carousel-section">
       <p class="section-label">How big?</p>
       <div id="size-carousel" class="carousel-strip"></div>
       <input type="number" id="size-custom-input" class="custom-input hidden"
@@ -498,10 +503,10 @@
       suffix: ", colored pencil sketch, hand-drawn, artistic linework" }
   ];
 
-  function pollinationsUrl(fullPrompt, w, h, seed){
+  function pollinationsUrl(fullPrompt, w, h, seed, model){
     return "https://image.pollinations.ai/prompt/" + encodeURIComponent(fullPrompt) +
       "?width=" + w + "&height=" + h + "&seed=" + seed +
-      "&model=flux&safe=true&nologo=true&referrer=sambayford-jigsaw-generator";
+      "&model=" + encodeURIComponent(model || "flux") + "&safe=true&nologo=true&referrer=sambayford-jigsaw-generator";
   }
 
   // selectedObjectKey / selectedPlaceKey: null means "surprise me" — a
@@ -525,6 +530,22 @@
   let selectedPlaceKey = null;
   let selectedStyleKey = "cartoon";
   let selectedSizeKey = "easy";
+
+  // AI image generator ("artist") carousel. These are all models served
+  // by Pollinations' free anonymous endpoint (the `model=` URL param) —
+  // the same image.pollinations.ai API with safe=true still applied to
+  // every one. Fixed list only (no Custom tile): a typed model name would
+  // go straight into the URL. Always a concrete selection, default flux.
+  const GENERATORS = [
+    { key: "flux", emoji: "🎨", label: "Flux", sub: "best quality", model: "flux" },
+    { key: "turbo", emoji: "⚡", label: "Turbo", sub: "faster", model: "turbo" },
+    { key: "zimage", emoji: "🖼️", label: "Z-Image", sub: "newer", model: "zimage" }
+  ];
+  let selectedGeneratorKey = "flux";
+  function resolveGeneratorModel(){
+    const g = GENERATORS.find(x => x.key === selectedGeneratorKey) || GENERATORS[0];
+    return g.model;
+  }
   let customObjectText = "";
   let customPlaceText = "";
   let customStyleText = "";
@@ -590,7 +611,7 @@
     const seed = Math.floor(Math.random() * 1e9);
     const reqW = Math.max(boardW * 2, 640);
     const reqH = Math.max(boardH * 2, 480);
-    return pollinationsUrl(prompt, reqW, reqH, seed);
+    return pollinationsUrl(prompt, reqW, reqH, seed, resolveGeneratorModel());
   }
 
   // ---------------------------------------------------------------------
@@ -680,6 +701,8 @@
     buildCarousel(document.getElementById("style-carousel"), STYLES, true,
       () => selectedStyleKey, (k) => { selectedStyleKey = k; },
       { inputEl: document.getElementById("style-custom-input"), get: () => customStyleText });
+    buildCarousel(document.getElementById("generator-carousel"), GENERATORS, false,
+      () => selectedGeneratorKey, (k) => { selectedGeneratorKey = k; });
     buildCarousel(document.getElementById("size-carousel"), SIZE_ITEMS, false,
       () => selectedSizeKey, (k) => { selectedSizeKey = k; },
       { inputEl: document.getElementById("size-custom-input"), get: () => customSizeCount });
@@ -1042,6 +1065,7 @@
         objectKey: selectedObjectKey,
         placeKey: selectedPlaceKey,
         styleKey: selectedStyleKey,
+        generatorKey: selectedGeneratorKey,
         customObjectText, customPlaceText, customStyleText, customSizeCount,
         difficulty: currentDifficulty,
         rows: state.rows, cols: state.cols,
@@ -1305,6 +1329,7 @@
       selectedPlaceKey = saved.placeKey || null;
       selectedStyleKey = saved.styleKey || "cartoon";
       selectedSizeKey = saved.difficulty || "easy";
+      selectedGeneratorKey = GENERATORS.some(g => g.key === saved.generatorKey) ? saved.generatorKey : "flux";
       customObjectText = saved.customObjectText || "";
       customPlaceText = saved.customPlaceText || "";
       customStyleText = saved.customStyleText || "";
