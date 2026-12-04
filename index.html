@@ -205,6 +205,22 @@
   }
   #progress-bar-track{ width:64px; height:8px; background:#DCEEFA; border-radius:6px; overflow:hidden; }
   #progress-bar-fill{ height:100%; width:0%; background:var(--easy); transition:width 0.3s ease; }
+  button.stat-pill{ border:none; cursor:pointer; font-family:inherit; }
+  button.stat-pill:active{ transform:translateY(3px); }
+  #gallery-screen{ gap:10px; position:relative; z-index:1; }
+  .g-head{ display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .g-head h2{ margin:0; font-size:1.3rem; }
+  #gallery-sub{ margin:0; font-size:0.8rem; font-weight:700; color:var(--ink-soft); }
+  #gallery-grid{ display:grid; grid-template-columns:repeat(2,1fr); gap:12px; }
+  .g-item{ background:var(--card); border-radius:14px; box-shadow:var(--shadow); overflow:hidden; position:relative; }
+  .g-item img{ width:100%; aspect-ratio:4/3; object-fit:cover; display:block; cursor:pointer; background:#DCEEFA; }
+  .g-cap{ font-size:0.72rem; font-weight:700; color:var(--ink-soft); padding:6px 8px; }
+  .g-del{ position:absolute; top:6px; right:6px; width:30px; height:30px; border:none; border-radius:50%;
+    background:rgba(27,42,74,0.8); color:#fff; font-size:0.85rem; cursor:pointer; }
+  #g-viewer{ position:fixed; inset:0; background:rgba(10,18,40,0.92); z-index:6000; display:flex;
+    align-items:center; justify-content:center; padding:16px; }
+  #g-viewer.hidden{ display:none; }
+  #g-viewer img{ max-width:100%; max-height:100%; border-radius:12px; }
   .hud-btn{
     border:none; background:var(--card); color:var(--ink); font-family:'Quicksand'; font-weight:700;
     font-size:0.85rem; padding:9px 12px; border-radius:12px; box-shadow:var(--shadow); cursor:pointer;
@@ -308,7 +324,7 @@
 
   <!-- SETUP -->
   <div id="setup-screen" class="screen">
-    <div class="stat-pill" id="stat-pill">🏆 0 puzzles solved</div>
+    <button type="button" class="stat-pill" id="stat-pill">🏆 0 puzzles solved ›</button>
 
     <div class="carousel-section">
       <p class="section-label">Who?</p>
@@ -388,6 +404,17 @@
     </div>
   </div>
 
+  <!-- GALLERY -->
+  <div id="gallery-screen" class="screen hidden">
+    <div class="g-head">
+      <button class="hud-btn" id="gallery-back-btn">← Back</button>
+      <h2 class="display">My Puzzles</h2>
+      <button class="hud-btn" id="gallery-clear-btn">🗑️ Delete all</button>
+    </div>
+    <p id="gallery-sub"></p>
+    <div id="gallery-grid"></div>
+  </div>
+
   <!-- CELEBRATE -->
   <div id="celebrate-screen" class="screen hidden">
     <h2 class="display">You did it! 🎉</h2>
@@ -402,6 +429,7 @@
 </div>
 
 <div id="loose-layer"></div>
+<div id="g-viewer" class="hidden"><img alt=""></div>
 <div id="toast"></div>
 
 <script>
@@ -716,7 +744,8 @@
     loading: document.getElementById("loading-screen"),
     error: document.getElementById("error-screen"),
     game: document.getElementById("game-screen"),
-    celebrate: document.getElementById("celebrate-screen")
+    celebrate: document.getElementById("celebrate-screen"),
+    gallery: document.getElementById("gallery-screen")
   };
   const boardEl = document.getElementById("board");
   const ghostCanvas = document.getElementById("ghost-canvas");
@@ -754,7 +783,7 @@
   }
   function renderStats(){
     const s = getStats();
-    statPill.textContent = "🏆 " + s.solved + " puzzle" + (s.solved === 1 ? "" : "s") + " solved";
+    statPill.textContent = "🏆 " + s.solved + " puzzle" + (s.solved === 1 ? "" : "s") + " solved ›";
   }
 
   // ---------------------------------------------------------------------
@@ -1227,7 +1256,109 @@
     }
   }
 
+  // ---------------------------------------------------------------------
+  // Gallery of solved puzzles — stored in IndexedDB (not localStorage: it
+  // holds image blobs, and localStorage's ~5MB cap is far too small).
+  // At completion we try fetch(url, {mode:"cors"}) to keep the actual
+  // image bytes on the device. That only works if Pollinations sends CORS
+  // headers (not verified); if it doesn't, the entry is saved with
+  // blob:null and the gallery falls back to showing the stored URL (same
+  // seed, so the same picture, but it needs network and can regenerate).
+  // ---------------------------------------------------------------------
+  const GDB_NAME = "jigsaw_gallery", GDB_STORE = "puzzles";
+  function gdb(){
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) return reject(new Error("no indexedDB"));
+      const req = indexedDB.open(GDB_NAME, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(GDB_STORE, { keyPath: "id", autoIncrement: true });
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  async function gdbTx(mode, fn){
+    const db = await gdb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(GDB_STORE, mode);
+      const out = fn(tx.objectStore(GDB_STORE));
+      tx.oncomplete = () => { db.close(); resolve(out && out.result); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+    });
+  }
+  const gdbAdd = (entry) => gdbTx("readwrite", st => st.add(entry));
+  const gdbAll = () => gdbTx("readonly", st => st.getAll());
+  const gdbDelete = (id) => gdbTx("readwrite", st => st.delete(id));
+  const gdbClear = () => gdbTx("readwrite", st => st.clear());
+
+  function saveSolvedToGallery(url, total, label){
+    (async () => {
+      let blob = null;
+      try {
+        const r = await fetch(url, { mode: "cors" });
+        if (r.ok){
+          const b = await r.blob();
+          if (b.type.indexOf("image/") === 0) blob = b;
+        }
+      } catch(e){}
+      try { await gdbAdd({ ts: Date.now(), url, blob, total, label }); } catch(e){}
+    })();
+  }
+
+  let galleryUrls = [];
+  function revokeGalleryUrls(){
+    galleryUrls.forEach(u => URL.revokeObjectURL(u));
+    galleryUrls = [];
+  }
+
+  async function renderGallery(){
+    revokeGalleryUrls();
+    const grid = document.getElementById("gallery-grid");
+    const sub = document.getElementById("gallery-sub");
+    const clearBtn = document.getElementById("gallery-clear-btn");
+    grid.innerHTML = "";
+    let entries = [];
+    try { entries = await gdbAll(); } catch(e){
+      sub.textContent = "Saving pictures isn't available in this browser.";
+      clearBtn.disabled = true;
+      return;
+    }
+    entries.sort((a, b) => b.ts - a.ts);
+    clearBtn.disabled = entries.length === 0;
+    const bytes = entries.reduce((n, e) => n + (e.blob ? e.blob.size : 0), 0);
+    sub.textContent = entries.length
+      ? entries.length + " saved · " + (bytes / 1048576).toFixed(1) + " MB on this device"
+      : "No saved puzzles yet — finish one and it will show up here!";
+    entries.forEach(e => {
+      const item = document.createElement("div");
+      item.className = "g-item";
+      const img = document.createElement("img");
+      let src = e.url;
+      if (e.blob){ src = URL.createObjectURL(e.blob); galleryUrls.push(src); }
+      img.src = src;
+      img.alt = "Solved puzzle";
+      img.addEventListener("click", () => {
+        const v = document.getElementById("g-viewer");
+        v.querySelector("img").src = src;
+        v.classList.remove("hidden");
+      });
+      const cap = document.createElement("div");
+      cap.className = "g-cap";
+      cap.textContent = e.label + " · " + e.total + " pieces · " + new Date(e.ts).toLocaleDateString();
+      const del = document.createElement("button");
+      del.className = "g-del";
+      del.textContent = "✕";
+      del.setAttribute("aria-label", "Delete this picture");
+      del.addEventListener("click", async () => {
+        if (!confirm("Delete this picture?")) return;
+        try { await gdbDelete(e.id); } catch(err){}
+        renderGallery();
+      });
+      item.appendChild(img); item.appendChild(cap); item.appendChild(del);
+      grid.appendChild(item);
+    });
+  }
+
   function celebrate(){
+    saveSolvedToGallery(state.imageUrl, state.total, resolveDifficulty(currentDifficulty).label);
     clearProgress();
     const label = resolveDifficulty(currentDifficulty).label;
     document.getElementById("celebrate-sub").textContent =
@@ -1263,6 +1394,18 @@
   // ---------------------------------------------------------------------
   // Event wiring
   // ---------------------------------------------------------------------
+  statPill.addEventListener("click", () => { showScreen("gallery"); renderGallery(); });
+  document.getElementById("gallery-back-btn").addEventListener("click", () => {
+    revokeGalleryUrls();
+    document.getElementById("gallery-grid").innerHTML = "";
+    showScreen("setup");
+  });
+  document.getElementById("gallery-clear-btn").addEventListener("click", async () => {
+    if (!confirm("Delete ALL saved puzzle pictures from this device?")) return;
+    try { await gdbClear(); } catch(err){}
+    renderGallery();
+  });
+  document.getElementById("g-viewer").addEventListener("click", (e) => e.currentTarget.classList.add("hidden"));
   document.getElementById("start-puzzle-btn").addEventListener("click", () => startPuzzle(selectedSizeKey));
 
   document.getElementById("object-custom-input").addEventListener("input", (e) => { customObjectText = e.target.value; });
